@@ -1,282 +1,483 @@
 import warnings
-warnings.filterwarnings('ignore')
-import argparse
+warnings.filterwarnings("ignore")
 
-from openai import AzureOpenAI
-import pandas as pd
-import mteb
 import json
-from dotenv import load_dotenv, find_dotenv
 import os
-import sys
+from typing import Dict, Any, List
+
+import pandas as pd
+from dotenv import load_dotenv
+from openai import AzureOpenAI
+
 
 def main():
-
-
-    envfilepath = str(input("\nEnter the path to your env file ")) or ".env"
-
-
+    # ----------------------------
+    # 1) Load environment
+    # ----------------------------
+    envfilepath = str(input("\nEnter the path to your env file: ").strip()) or ".env"
     _ = load_dotenv(envfilepath)
 
-
-    # Environment variables
     openai_api_key = os.getenv("API_KEY")
     openai_api_version = os.getenv("AZURE_OPENAI_API_VERSION")
     azure_openai_endpoint = os.getenv("AZURE_ENDPOINT")
-    embedding_deployment_name = os.getenv("EMBEDDING_DEPLOYMENT_NAME")
+    gpt_model_deployment_name = os.getenv("GPT_DEPLOYMENT_NAME", "gpt-4o")
 
-    gpt_4_model_deployment_name = 'gpt-4o'
+    if not openai_api_key or not openai_api_version or not azure_openai_endpoint:
+        raise ValueError(
+            "Missing Azure OpenAI environment variables. "
+            "Please check API_KEY, AZURE_OPENAI_API_VERSION, and AZURE_ENDPOINT."
+        )
 
-    gpt4o_client = AzureOpenAI(
+    client = AzureOpenAI(
         api_version=openai_api_version,
         azure_endpoint=azure_openai_endpoint,
         api_key=openai_api_key,
     )
-    def gpt40_oneshot(prompt_sys, prompt_usr, temperature=0):
+
+    def gpt_oneshot(prompt_sys: str, prompt_usr: str, temperature: float = 0.0) -> str:
         prompt_sys = prompt_sys.replace("\n", " ")
         prompt_usr = prompt_usr.replace("\n", " ")
-        
 
-        response = gpt4o_client.chat.completions.create(
-                temperature = 0.0,
-                messages=[
+        response = client.chat.completions.create(
+            model=gpt_model_deployment_name,
+            temperature=temperature,
+            messages=[
                 {"role": "system", "content": prompt_sys},
                 {"role": "user", "content": prompt_usr},
-                ],
-                model=gpt_4_model_deployment_name,
-
-            )
-            
+            ],
+        )
         return response.choices[0].message.content
 
+    # ----------------------------
+    # 2) Example use cases
+    # ----------------------------
     use_cases = [
-        'An e-commerce company wants to deploy an intelligent chatbot to handle customer inquiries and support requests. By using text embeddings, the chatbot can understand and respond to customer queries more accurately, improving the overall customer service experience. Languages needed: English, French.',
-        'A legal firm needs an efficient document search and retrieval system to quickly find relevant case documents and legal precedents. Using text embeddings, they can convert documents into vectors and implement a semantic search engine that retrieves documents based on the meaning of the query rather than keyword matching. Languages needed: German, English',
-        'A streaming service wants to enhance its recommendation system by using text embeddings to analyze user preferences based on their watch history and reviews. By embedding textual data from movie descriptions, reviews, and user interactions, they can provide more accurate and personalized content recommendations. Languages needed: Chinese, English',
-        'A retail company wants to analyze customer feedback from various sources like social media, product reviews, and surveys to understand the overall sentiment towards their products and services. By using text embeddings, they can convert customer feedback into numerical vectors and apply machine learning algorithms to classify sentiments as positive, negative, or neutral. Languages needed: Spanish, EnglishWe need to power a product search and recommendation system over a catalog of 1 million items. Queries come from users typing short English phrases (up to 32 tokens), and documents consist of title and description (up to 128 tokens).'  
-        'We ingest full-length news articles (up to 2 000 tokens) across News, Government, and Legal domains. The system should perform Summarization to generate 3 to 5 sentence abstracts and Classification into predefined topics. Supported languages include English (eng), French (fra), and Arabic (ara). It must operate in real time (under 1 s per article) on CPU-only servers and rely on open-source models with Apache2.0 licensing.',
+        "I want to develop a digital assistant for my customer (travel agency) that will assist travel agents in finding the cheapest price for travelers. The customer would like that the assistant is built only using OpenAI models with a SLO response time <5 sec. Also, we would like the solution to be as cost effective as possible.",
+        "I want to develop a digital assistant for my customer (hotel chain) that will assist travelers by recommending activities to do at their destination. I would like that my assistant use open-source models and have the best performance in reasoning. No need for a fast solution as long as it is accurate and can handle multiple concurrent calls.",
+        "I need an internal customer-support copilot for airline operations. It must support English and French, have strong tool-calling ability, moderate cost, and low hallucination risk. Latency matters but accuracy matters more.",
+        "I want a multilingual chatbot for e-commerce customer support. It should support Arabic, French, and English, be low cost, and offer acceptable response speed. Open-source models are preferred but not mandatory.",
     ]
 
     print("\nAvailable Use Cases:")
     for i, uc in enumerate(use_cases):
-        print(f"[{i}] {uc}")  # show first 120 chars for readability
+        print(f"[{i}] {uc}")
 
-    usecase = str(input("\nEnter the use case description, please choose from above or enter a new one "))
-    use_casesi = usecase
-    print(f"\n Selected use case:\n{use_casesi}\n")
+    usecase = str(input("\nEnter the use case description, choose one above or enter a new one: ")).strip()
+    use_case_description = usecase
+    print(f"\nSelected use case:\n{use_case_description}\n")
 
-    extraction_prompt = '''
-    You are an expert metadata‐extraction and classification agent. Given a free‐form description of a text‐embedding model or downstream use case, extract and return exactly the following JSON. If a value cannot be determined, use `null` for strings/numbers/arrays or `false` for booleans. Return only this JSON, no explanations:
+    # ----------------------------
+    # 3) Prompt for structured extraction
+    # ----------------------------
+    extraction_prompt = """
+    You are an expert metadata-extraction and model-selection agent.
+    Given a free-form LLM use case description, extract and return exactly the following JSON.
+    If a value cannot be determined, use null for strings/numbers/arrays or false for booleans.
+    Return only valid JSON and no explanations.
 
     {
-    "attributes": {
-        "n_parameters": <int|null>,
-        "memory_usage_mb": <int|null>,
-        "max_tokens": <int|null>,
-        "embed_dim": <int|null>,
-        "license": <string|null>,
-        "open_weights": <boolean>,
-        "languages": <[string]|null>,
-        "complexity_estimation": <string>
-    },
-    "tasks": {
-        "types": <[string]>,
-        "domains": <[string]>,
-        "estimated_max_tokens": <int>,
-        "required_languages": <[string]|null>   
+      "constraints": {
+        "provider": <[string]|null>,
+        "deployment_type": <string|null>,
+        "open_weights": <boolean|null>,
+        "max_latency_sec": <float|null>,
+        "max_input_cost_per_1m_tokens": <float|null>,
+        "max_output_cost_per_1m_tokens": <float|null>,
+        "min_context_window": <int|null>,
+        "required_languages": <[string]|null>,
+        "must_support_tool_calling": <boolean|null>,
+        "must_support_multimodality": <boolean|null>,
+        "min_reasoning_score": <float|null>,
+        "min_quality_score": <float|null>,
+        "min_throughput_rps": <float|null>
+      },
+      "priorities": {
+        "cost": <float>,
+        "latency": <float>,
+        "reasoning": <float>,
+        "context_window": <float>,
+        "quality": <float>,
+        "tool_calling": <float>,
+        "throughput": <float>,
+        "openness": <float>
+      },
+      "use_case_profile": {
+        "category": <string>,
+        "primary_goal": <string>,
+        "risk_level": <string>,
+        "notes": <string|null>
+      }
     }
-    }
 
-    1. attributes
+    Rules:
+    1. priorities must sum to 1.0
+    2. provider must be a list like ["openai"], ["anthropic"], ["mistral"], ["meta"], or null
+    3. deployment_type must be one of:
+       ["api", "self-hosted", "either", null]
+    4. risk_level must be one of:
+       ["Low", "Medium", "High"]
+    5. category can be one of:
+       ["chatbot", "assistant", "rag", "agent", "classification", "summarization",
+        "recommendation", "search", "copilot", "other"]
+    6. required_languages should be ISO-639-3 codes when possible, e.g. ["eng","fra","ara"]
+    7. If the user says "open-source models" or equivalent, set open_weights=true
+    8. If the user says "only OpenAI models", set provider=["openai"]
+    9. If latency is important but no exact threshold is provided, reflect that in priorities instead of inventing a hard threshold
+    10. If accuracy/reasoning is emphasized, increase reasoning and quality weights
+    11. If cost-effectiveness is emphasized, increase cost weight
+    12. If concurrency or scale is emphasized, increase throughput weight
+    13. If tool use / agent / API calling is implied, increase tool_calling weight and set must_support_tool_calling=true when clearly required
 
-    n_parameters: total parameters (e.g., 7000000) or null.
+    Return JSON only.
+    """
 
-    memory_usage_mb: RAM of CPU or GPU in MB (e.g., 512) or null.
+    role = "You are an expert metadata-extraction and LLM selection agent."
+    task = extraction_prompt + "\nHere is the use case description:\n" + use_case_description
+    extracted = gpt_oneshot(role, task, temperature=0.0)
 
-    max_tokens: max sequence length (e.g., 1024) or null.
+    try:
+        params = json.loads(extracted)
+    except json.JSONDecodeError as e:
+        raise ValueError(f"Model did not return valid JSON:\n{extracted}") from e
 
-    embed_dim: embedding dimension (e.g., 768) or null.
+    print("\nExtracted constraints:")
+    print(json.dumps(params["constraints"], indent=2))
 
-    license: SPDX license (e.g., "MIT") or null. Must select among ['apache-2.0', None, 'mit', 'https://ai.google.dev/gemma/terms',
-        'cc-by-nc-4.0', 'gpl-3.0', 'not specified',
-        'https://aws.amazon.com/service-terms/',
-        'https://huggingface.co/Qodo/Qodo-Embed-1-1.5B/blob/main/LICENSE',
-        'cc-by-sa-4.0']
+    print("\nExtracted priorities:")
+    print(json.dumps(params["priorities"], indent=2))
 
-    open_weights: true if weights are open source/public, else false.
+    print("\nUse case profile:")
+    print(json.dumps(params["use_case_profile"], indent=2))
 
-    languages: array of supported ISO-639-3 codes (e.g., ["eng","fra"]) or null.
+    # ----------------------------
+    # 4) Read model catalog CSV
+    # ----------------------------
+    model_catalog_path = str(input("\nEnter path to the LLM model catalog CSV: ").strip())
+    if not os.path.exists(model_catalog_path):
+        raise FileNotFoundError(f"CSV not found: {model_catalog_path}")
 
-    complexity_estimation — categorize the overall task difficulty based on required domain expertise, data complexity, and system integration needs; choose "Low", "Medium", or "High".
+    df = pd.read_csv(model_catalog_path)
 
+    # Expected columns in CSV
+    expected_columns = [
+        "model_name",
+        "provider",
+        "deployment_type",
+        "open_weights",
+        "input_cost_per_1m_tokens",
+        "output_cost_per_1m_tokens",
+        "avg_latency_sec",
+        "context_window",
+        "reasoning_score",
+        "quality_score",
+        "tool_calling",
+        "multimodal",
+        "throughput_rps",
+        "languages",
+        "benchmark_source",
+        "release_date",
+    ]
 
-    2. tasks.types — choose only one EXACT entries from:
+    missing_cols = [c for c in expected_columns if c not in df.columns]
+    if missing_cols:
+        raise ValueError(
+            "The model catalog CSV is missing the following required columns:\n"
+            + "\n".join(missing_cols)
+        )
 
-    ["Retrieval","VisualSTS(eng)","VisualSTS(multi)","Classification","Reranking","VisionCentricQA",
-    "Any2AnyRetrieval","DocumentUnderstanding","Any2AnyMultilingualRetrieval","ImageClassification",
-    "ImageClustering","Compositionality","ZeroShotClassification","BitextMining","Clustering",
-    "InstructionRetrieval","MultilabelClassification","PairClassification","Speed","STS","Summarization"]
+    # ----------------------------
+    # 5) Helpers
+    # ----------------------------
+    def parse_languages(value: Any) -> List[str]:
+        if pd.isna(value):
+            return []
+        if isinstance(value, list):
+            return [str(x).strip().lower() for x in value]
+        text = str(value).strip()
+        if not text:
+            return []
+        # Accept formats like "eng,fra" or '["eng","fra"]'
+        if text.startswith("[") and text.endswith("]"):
+            try:
+                arr = json.loads(text)
+                return [str(x).strip().lower() for x in arr]
+            except Exception:
+                pass
+        return [x.strip().lower() for x in text.split(",") if x.strip()]
 
-    3. tasks.domains — choose one or more EXACT entries from:
+    def language_match_count(required: set, candidate_langs: List[str]) -> int:
+        candidate = {lang.split("-")[0].lower() for lang in candidate_langs}
+        return len(required & candidate)
 
-    ["Fiction","Constructed","Spoken","Medical","Government","Chemistry","News","Legal","Social",
-    "Academic","Encyclopaedic","Engineering","Blog","Reviews","Written","Entertainment","Web","Scene",
-    "Subtitles","Non-fiction","Religious","Programming","Financial"]
+    def normalize_series(series: pd.Series, higher_is_better: bool = True) -> pd.Series:
+        s = pd.to_numeric(series, errors="coerce")
+        if s.isna().all():
+            return pd.Series([0.0] * len(series), index=series.index)
 
-    4. tasks.estimated_max_tokens — your best integer estimate of the maximum token length for this use case.
+        min_val = s.min()
+        max_val = s.max()
 
-    5. tasks.required_languages — array of ISO-639-3 codes mentioned or null.
+        if pd.isna(min_val) or pd.isna(max_val) or min_val == max_val:
+            return pd.Series([1.0] * len(series), index=series.index)
 
+        normalized = (s - min_val) / (max_val - min_val)
+        return normalized if higher_is_better else 1 - normalized
 
-    Normalization rules:
+    def hard_filter_models(df_in: pd.DataFrame, req: Dict[str, Any]) -> pd.DataFrame:
+        df_filtered = df_in.copy()
 
-    Convert “7 M” → 7000000, “128 MB” → 128.
+        # Normalize booleans
+        bool_cols = ["open_weights", "tool_calling", "multimodal"]
+        for col in bool_cols:
+            df_filtered[col] = df_filtered[col].astype(str).str.lower().map(
+                {"true": True, "false": False}
+            ).fillna(df_filtered[col])
 
-    Strip script tags from codes (“eng-Latn” → "eng").
+        # Provider
+        if req["provider"] is not None:
+            allowed = {x.strip().lower() for x in req["provider"]}
+            df_filtered = df_filtered[
+                df_filtered["provider"].astype(str).str.lower().isin(allowed)
+            ]
 
-    Do not include any additional text.
-    '''
+        # Deployment type
+        if req["deployment_type"] is not None and req["deployment_type"] != "either":
+            df_filtered = df_filtered[
+                df_filtered["deployment_type"].astype(str).str.lower() == req["deployment_type"].lower()
+            ]
 
-    def match_count(required, lang_list):
-        res = []
-        for langi in lang_list:
-            codes = {lang.split("-")[0].lower() for lang in langi}
-            res.append(len(required & codes))
-        return res
-
-
-    def filter_models(df: pd.DataFrame, req: dict) -> pd.DataFrame:
-        df_filtered = df.dropna().copy()
-        complexity_defaults = {
-            "Low":    [0, 1.0e8],
-            "Medium": [1.0e8, 8.0e8],
-            "High":  [1.0e8, float("inf")],
-        }   
-        # Exact match filters   
-        if req["license"] is not None:
-            df_filtered = df_filtered[df_filtered["license"] == req["license"]]
-        if req["open_weights"] is not None:
+        # Open weights
+        if req["open_weights"] is True:
             df_filtered = df_filtered[df_filtered["open_weights"] == True]
-        
-        # Language support: full or best partial match
-        if req["languages"] is not None:
-            required = set(code.lower() for code in req["languages"])
-            if len(required) > 0: 
-                df_filtered["lang_match_count"] = match_count(required, df_filtered["languages"].values)
-            
-            # otherwise best partial
-            df_filtered = df_filtered[df_filtered["lang_match_count"] == df_filtered["lang_match_count"].max()]
-            df_filtered =  df_filtered.drop(columns="lang_match_count")
-        
-        
-        # Numeric threshold filters
-        if req["memory_usage_mb"] is not None:
-            df_filtered1 = df_filtered[df_filtered["memory_usage_mb"] <= req["memory_usage_mb"]]
-            if df_filtered.shape[0] == 0:
-                return df_filtered
-        else:
-            df_filtered1 = df_filtered
 
-        if req["max_tokens"] is not None:
-            df_filtered2 = df_filtered1[df_filtered1["max_tokens"] >= req["max_tokens"]]
-            if df_filtered2.shape[0] == 0:
-                return df_filtered1
-        else:
-            df_filtered2 = df_filtered1
-            
-        if req["embed_dim"] is not None:
-            df_filtered3 = df_filtered2[df_filtered2["embed_dim"] <= req["embed_dim"]] 
-            if df_filtered3.shape[0] == 0:
-                return df_filtered2
-        else:
-            df_filtered3 = df_filtered2
-            
-        if req["n_parameters"] is not None:
-            df_filtered4 = df_filtered3[df_filtered3["n_parameters"] <= req["n_parameters"]]
-            if df_filtered4.shape[0] == 0:
-                return df_filtered3    
-        else: 
-            bounds = complexity_defaults[req["complexity_estimation"]]
-            #print(bounds)
-            df_filtered4 = df_filtered3[(df_filtered3["n_parameters"] <= bounds[1])&(df_filtered3["n_parameters"] >= bounds[0]) ]
-            if df_filtered4.shape[0] == 0:
-                return df_filtered3
-        return df_filtered4
-    role = 'You are an expert metadata‐extraction and classification agent.'
-    task = extraction_prompt + 'Here is the use case description: ' + use_casesi
-    paramsi = gpt40_oneshot(role, task , temperature=0.)
-    paramsi = json.loads(paramsi)
-    print(paramsi['attributes'])
-    print(paramsi['tasks'])
+        # Hard thresholds
+        if req["max_latency_sec"] is not None:
+            tmp = df_filtered[df_filtered["avg_latency_sec"] <= req["max_latency_sec"]]
+            if not tmp.empty:
+                df_filtered = tmp
 
-    model_metas = mteb.get_model_metas()
-    
-    df = pd.DataFrame()
-    names = []
-    n_parameters = []
-    memory_usage_mb = []
-    max_tokens = []
-    embed_dim = []
-    release_date = []
-    license = []
-    open_weights = []
-    reference = []
-    languages = []
-    use_instructions = []
-    for i in range(len(model_metas)):
-        names.append(model_metas[i].name)
-        n_parameters.append(model_metas[i].n_parameters)
-        memory_usage_mb.append(model_metas[i].memory_usage_mb)
-        max_tokens.append(model_metas[i].max_tokens)
-        embed_dim.append(model_metas[i].embed_dim)
-        release_date.append(model_metas[i].release_date)
-        license.append(model_metas[i].license)
-        open_weights.append(model_metas[i].open_weights)
-        reference.append(model_metas[i].reference)
-        languages.append(model_metas[i].languages)
-        use_instructions.append(model_metas[i].use_instructions)
-    
-    df['names'] = names
-    df['n_parameters'] = n_parameters
-    df['memory_usage_mb'] = memory_usage_mb
-    df['max_tokens'] = max_tokens
-    
-    df['embed_dim'] = embed_dim
-    df['release_date'] = release_date
-    df['license'] = license
-    df['open_weights'] = open_weights
-    
-    df['reference'] = reference
-    df['languages'] = languages
-    df['use_instructions'] = use_instructions
+        if req["max_input_cost_per_1m_tokens"] is not None:
+            tmp = df_filtered[
+                df_filtered["input_cost_per_1m_tokens"] <= req["max_input_cost_per_1m_tokens"]
+            ]
+            if not tmp.empty:
+                df_filtered = tmp
 
-    tasks = mteb.get_tasks(task_types=paramsi['tasks']['types'], languages=paramsi['tasks']['required_languages'], domains=paramsi['tasks']['domains'])
+        if req["max_output_cost_per_1m_tokens"] is not None:
+            tmp = df_filtered[
+                df_filtered["output_cost_per_1m_tokens"] <= req["max_output_cost_per_1m_tokens"]
+            ]
+            if not tmp.empty:
+                df_filtered = tmp
 
+        if req["min_context_window"] is not None:
+            tmp = df_filtered[df_filtered["context_window"] >= req["min_context_window"]]
+            if not tmp.empty:
+                df_filtered = tmp
 
-    result = filter_models(df, paramsi['attributes'])
+        if req["min_reasoning_score"] is not None:
+            tmp = df_filtered[df_filtered["reasoning_score"] >= req["min_reasoning_score"]]
+            if not tmp.empty:
+                df_filtered = tmp
 
+        if req["min_quality_score"] is not None:
+            tmp = df_filtered[df_filtered["quality_score"] >= req["min_quality_score"]]
+            if not tmp.empty:
+                df_filtered = tmp
 
-    model_names = result['names'].values
+        if req["min_throughput_rps"] is not None:
+            tmp = df_filtered[df_filtered["throughput_rps"] >= req["min_throughput_rps"]]
+            if not tmp.empty:
+                df_filtered = tmp
 
-    final_results = mteb.load_results(models=model_names, tasks=tasks)
-    final_results = final_results.to_dataframe()
+        if req["must_support_tool_calling"] is True:
+            tmp = df_filtered[df_filtered["tool_calling"] == True]
+            if not tmp.empty:
+                df_filtered = tmp
 
-        
-    mean_perfs = final_results[final_results.columns[1:]].mean().values
-    perfs_dict = {}
-    for i in range(len(mean_perfs)):
-        perfs_dict[final_results.columns[i+1]] = mean_perfs[i]
-    miss_model = list(set(result['names']) - set(final_results.columns) )
-    if len(miss_model) > 0:
-        for i in range(len(miss_model)):
-            perfs_dict[miss_model[i]] = None
-    result['performance'] = result['names'].map(perfs_dict)
-    pathresult = str(input("\n Enter output path "))
-    result[['names', 'performance', 'n_parameters', 'memory_usage_mb', 'max_tokens', 'embed_dim',
-            'license', 'open_weights','languages','reference','release_date' ]].sort_values(by=['performance','n_parameters' ], ascending = [False, True]).to_csv(pathresult +'BenchmarkResults' +'.csv')
+        if req["must_support_multimodality"] is True:
+            tmp = df_filtered[df_filtered["multimodal"] == True]
+            if not tmp.empty:
+                df_filtered = tmp
+
+        # Languages: keep best matching subset
+        if req["required_languages"] is not None:
+            required = {x.strip().lower() for x in req["required_languages"]}
+            if required:
+                df_filtered["lang_match_count"] = df_filtered["languages"].apply(
+                    lambda x: language_match_count(required, parse_languages(x))
+                )
+                max_match = df_filtered["lang_match_count"].max()
+                if pd.notna(max_match):
+                    df_filtered = df_filtered[df_filtered["lang_match_count"] == max_match]
+
+        return df_filtered.reset_index(drop=True)
+
+    def compute_weighted_score(df_in: pd.DataFrame, priorities: Dict[str, float]) -> pd.DataFrame:
+        df_scored = df_in.copy()
+
+        # Normalize score components
+        df_scored["score_cost_input"] = normalize_series(
+            df_scored["input_cost_per_1m_tokens"], higher_is_better=False
+        )
+        df_scored["score_cost_output"] = normalize_series(
+            df_scored["output_cost_per_1m_tokens"], higher_is_better=False
+        )
+        df_scored["score_cost"] = (df_scored["score_cost_input"] + df_scored["score_cost_output"]) / 2
+
+        df_scored["score_latency"] = normalize_series(
+            df_scored["avg_latency_sec"], higher_is_better=False
+        )
+        df_scored["score_reasoning"] = normalize_series(
+            df_scored["reasoning_score"], higher_is_better=True
+        )
+        df_scored["score_context_window"] = normalize_series(
+            df_scored["context_window"], higher_is_better=True
+        )
+        df_scored["score_quality"] = normalize_series(
+            df_scored["quality_score"], higher_is_better=True
+        )
+        df_scored["score_throughput"] = normalize_series(
+            df_scored["throughput_rps"], higher_is_better=True
+        )
+
+        # Boolean scores
+        df_scored["score_tool_calling"] = df_scored["tool_calling"].astype(str).str.lower().map(
+            {"true": 1.0, "false": 0.0}
+        ).fillna(0.0)
+
+        df_scored["score_openness"] = df_scored["open_weights"].astype(str).str.lower().map(
+            {"true": 1.0, "false": 0.0}
+        ).fillna(0.0)
+
+        # Weighted global score
+        df_scored["global_score"] = (
+            priorities["cost"] * df_scored["score_cost"]
+            + priorities["latency"] * df_scored["score_latency"]
+            + priorities["reasoning"] * df_scored["score_reasoning"]
+            + priorities["context_window"] * df_scored["score_context_window"]
+            + priorities["quality"] * df_scored["score_quality"]
+            + priorities["tool_calling"] * df_scored["score_tool_calling"]
+            + priorities["throughput"] * df_scored["score_throughput"]
+            + priorities["openness"] * df_scored["score_openness"]
+        )
+
+        return df_scored
+
+    def build_explanation(row: pd.Series, priorities: Dict[str, float]) -> str:
+        top_dims = sorted(
+            [
+                ("cost", priorities["cost"]),
+                ("latency", priorities["latency"]),
+                ("reasoning", priorities["reasoning"]),
+                ("context_window", priorities["context_window"]),
+                ("quality", priorities["quality"]),
+                ("tool_calling", priorities["tool_calling"]),
+                ("throughput", priorities["throughput"]),
+                ("openness", priorities["openness"]),
+            ],
+            key=lambda x: x[1],
+            reverse=True,
+        )[:3]
+
+        reasons = []
+        for dim, _ in top_dims:
+            if dim == "cost":
+                reasons.append(
+                    f"cost input/output={row['input_cost_per_1m_tokens']}/{row['output_cost_per_1m_tokens']}"
+                )
+            elif dim == "latency":
+                reasons.append(f"latency={row['avg_latency_sec']} sec")
+            elif dim == "reasoning":
+                reasons.append(f"reasoning_score={row['reasoning_score']}")
+            elif dim == "context_window":
+                reasons.append(f"context_window={row['context_window']}")
+            elif dim == "quality":
+                reasons.append(f"quality_score={row['quality_score']}")
+            elif dim == "tool_calling":
+                reasons.append(f"tool_calling={row['tool_calling']}")
+            elif dim == "throughput":
+                reasons.append(f"throughput_rps={row['throughput_rps']}")
+            elif dim == "openness":
+                reasons.append(f"open_weights={row['open_weights']}")
+
+        return " | ".join(reasons)
+
+    # ----------------------------
+    # 6) Filter + score
+    # ----------------------------
+    filtered = hard_filter_models(df, params["constraints"])
+
+    if filtered.empty:
+        print("\nNo exact match found after hard filtering. Falling back to full catalog scoring.\n")
+        filtered = df.copy()
+
+    scored = compute_weighted_score(filtered, params["priorities"])
+    scored["recommendation_rationale"] = scored.apply(
+        lambda row: build_explanation(row, params["priorities"]), axis=1
+    )
+
+    ranked = scored.sort_values(
+        by=["global_score", "reasoning_score", "quality_score"],
+        ascending=[False, False, False]
+    ).reset_index(drop=True)
+
+    # ----------------------------
+    # 7) Save results
+    # ----------------------------
+    output_path = str(input("\nEnter output folder path: ").strip())
+    os.makedirs(output_path, exist_ok=True)
+
+    output_cols = [
+        "model_name",
+        "provider",
+        "deployment_type",
+        "open_weights",
+        "input_cost_per_1m_tokens",
+        "output_cost_per_1m_tokens",
+        "avg_latency_sec",
+        "context_window",
+        "reasoning_score",
+        "quality_score",
+        "tool_calling",
+        "multimodal",
+        "throughput_rps",
+        "languages",
+        "benchmark_source",
+        "release_date",
+        "global_score",
+        "recommendation_rationale",
+    ]
+
+    ranked[output_cols].to_csv(
+        os.path.join(output_path, "LLMAdvisor_BenchmarkResults.csv"),
+        index=False
+    )
+
+    # Save extracted request metadata as well
+    with open(os.path.join(output_path, "LLMAdvisor_ExtractedUseCase.json"), "w", encoding="utf-8") as f:
+        json.dump(params, f, indent=2, ensure_ascii=False)
+
+    # Display top results
+    print("\nTop 5 recommended models:\n")
+    print(
+        ranked[
+            [
+                "model_name",
+                "provider",
+                "global_score",
+                "input_cost_per_1m_tokens",
+                "output_cost_per_1m_tokens",
+                "avg_latency_sec",
+                "reasoning_score",
+                "quality_score",
+                "recommendation_rationale",
+            ]
+        ].head(5).to_string(index=False)
+    )
+
+    print(f"\nResults saved to: {output_path}")
 
 
 if __name__ == "__main__":
     main()
-
-
