@@ -5,9 +5,9 @@ with open("README.md", "r") as fh:
     
 setup(
     name='PickYourLLM',
-    version='0.2',
-    author='Ilias, Hongliu',
-    author_email='ilias.driouich@amadeus.com;hongliu.cao@amadeus.com',
+    version='0.3',
+    author='Ilias, Eoin',
+    author_email='ilias.driouich@amadeus.com;eoin.thomas@amadeus.com',
     description='Pick Your LLM: Intelligent, Use-Case Aware LLM Model advisor for Optimal Performance and Cost',
     long_description=long_description,
     long_description_content_type='text/markdown',
