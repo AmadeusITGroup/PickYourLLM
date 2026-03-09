@@ -23,7 +23,7 @@ setup(
     ],
     entry_points={
         'console_scripts': [
-            'EmbedSelection=run.run:main',
+            'PickYourLLM=run.run:main',
     ],
     },
     python_requires='>=3.6',

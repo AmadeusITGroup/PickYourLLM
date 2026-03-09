@@ -38,7 +38,7 @@ Candidate LLMs from the model catalog are filtered according to the extracted ha
 The remaining models are scored using a weighted recommendation engine across the most relevant dimensions for the use case.
 
 - **Export**  
-Ranked recommendations are exported to CSV, along with the extracted use case metadata in JSON format for traceability and inspection.
+Ranked recommendations are exported to CSV, along with the extracted use case metadata in JSON format for inspection.
 
 ## Usage
 
